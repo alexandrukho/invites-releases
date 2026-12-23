@@ -1,0 +1,183 @@
+# One-off build of the desktop installers. The source is checked out from another repository
+# at a fixed commit and is never uploaded here: no caches, no workflow artifacts.
+name: App build
+
+on:
+  push:
+    branches: [claude/project-thread-ivdgd4]
+    paths: [.github/workflows/app-build.yml]
+
+permissions: {}
+
+concurrency:
+  group: app-build
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
+  SOURCE_SHA: 7da11b9bd7b40b7ad76769fccda0b2019c8b1e7d
+  VERSION: 0.9.5
+  # Public half of the new update key (0.9.0 and later).
+  UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+  # Apps up to 0.8.0 trust an older key and read latest.json. They keep getting the file of this
+  # release, so they never offer an update they cannot verify. Newer apps read updates.json.
+  OLD_KEY_TAG: desktop-v0.8.0
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that all secrets are set
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          bad=0
+          for n in UPDATER_PUBKEY SOURCE_TOKEN VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            [ -n "${!n}" ] || { echo "::error::Missing secret $n"; bad=1; }
+          done
+          case "$VITE_SUPABASE_URL" in ""|https://*.supabase.co|https://*.supabase.co/*) ;; *) echo "::error::VITE_SUPABASE_URL does not look like a project URL"; bad=1;; esac
+          exit $bad
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Check that the signing key matches its public half
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          echo test > probe.txt
+          npx --yes @tauri-apps/cli@2.13.1 signer sign probe.txt > /dev/null 2>&1 || { echo "::error::Signing failed: wrong key or password"; exit 1; }
+          node -e '
+            const fs = require("fs");
+            const id = (b64) => Buffer.from(Buffer.from(b64, "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex");
+            if (id(fs.readFileSync("probe.txt.sig", "utf8")) !== id(process.env.UPDATER_PUBKEY)) { console.log("::error::The signing key does not match TAURI_UPDATER_PUBKEY"); process.exit(1); }
+            console.log("Signing key matches");
+          '
+      - name: Check access to the source
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          curl -sf -o /dev/null -H "Authorization: Bearer $SOURCE_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/contents/desktop-app/package.json?ref=$SOURCE_SHA" \
+            || { echo "::error::SOURCE_TOKEN cannot read the source"; exit 1; }
+          echo "Source is readable"
+
+  build:
+    needs: preflight
+    permissions:
+      contents: write # draft release in this repository
+    strategy:
+      fail-fast: true
+      matrix:
+        # Both write to one draft: Windows finishes ~10 minutes before macOS and creates it, macOS finds it by its tag.
+        # To add one system to a published release: leave only it here and set releaseDraft: false below.
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop-app
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_SHA }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - name: Turn on updates
+        env:
+          RELEASES_REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const f = "src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(f, "utf8"));
+            if (c.version !== process.env.VERSION) { console.log("::error::Unexpected version " + c.version); process.exit(1); }
+            c.plugins.updater.pubkey = process.env.UPDATER_PUBKEY.trim();
+            c.bundle.createUpdaterArtifacts = true;
+            c.plugins.updater.endpoints = [`https://github.com/${process.env.RELEASES_REPO}/releases/latest/download/updates.json`];
+            fs.writeFileSync(f, JSON.stringify(c, null, 2));
+          '
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_UPDATER: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop-app
+          releaseCommitish: main
+          tagName: desktop-v__VERSION__
+          releaseName: "Інвайти v__VERSION__"
+          releaseBody: "Windows: файл -setup.exe. Mac: файл .dmg. З версії 0.9.0 застосунок оновлюється сам кнопкою «Оновити». Версію 0.8.0 і старіші треба один раз оновити вручну: встановіть цю поверх попередньої."
+          releaseDraft: true # the publish job opens it when both systems are ready
+          prerelease: false
+          includeUpdaterJson: false # the publish job writes it from the uploaded signatures
+          args: ${{ runner.os == 'macOS' && '--target universal-apple-darwin' || '' }}
+      - name: Upload the update signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sig"
+          cd src-tauri/target
+          for f in release/bundle/nsis/*_"$VERSION"_x64-setup.exe.sig; do [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/sig/"; done
+          f=universal-apple-darwin/release/bundle/macos/Invites.app.tar.gz.sig
+          if [ -f "$f" ]; then cp "$f" "$RUNNER_TEMP/sig/Invites_universal.app.tar.gz.sig"; fi
+          gh release upload "desktop-v$VERSION" "$RUNNER_TEMP"/sig/*.sig --clobber
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the draft and publish it
+        run: |
+          export TAG="desktop-v$VERSION"
+          gh release download "$TAG" -p '*.sig'
+          gh release view "$TAG" --json assets --jq '[.assets[].name]' > assets.json
+          node -e '
+            const fs = require("fs");
+            const { VERSION, TAG, GH_REPO, UPDATER_PUBKEY } = process.env;
+            const assets = JSON.parse(fs.readFileSync("assets.json", "utf8"));
+            const id = (b64) => Buffer.from(Buffer.from(b64, "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex");
+            const fail = (m) => { console.log("::error::" + m); process.exit(1); };
+            const files = {
+              [`Invites_${VERSION}_x64-setup.exe`]: ["windows-x86_64", "windows-x86_64-nsis"],
+              "Invites_universal.app.tar.gz": ["darwin-aarch64", "darwin-x86_64", "darwin-aarch64-app", "darwin-x86_64-app"],
+            };
+            const platforms = {};
+            for (const [file, keys] of Object.entries(files)) {
+              if (!assets.includes(file)) continue; // this platform is not in the release yet
+              if (!fs.existsSync(file + ".sig")) fail("No signature for " + file);
+              const signature = fs.readFileSync(file + ".sig", "utf8").trim();
+              if (id(signature) !== id(UPDATER_PUBKEY)) fail("Wrong signing key for " + file);
+              for (const k of keys) platforms[k] = { signature, url: `https://github.com/${GH_REPO}/releases/download/${TAG}/${file}` };
+            }
+            if (!Object.keys(platforms).length) fail("No installers in the release");
+            fs.writeFileSync("updates.json", JSON.stringify({ version: VERSION, notes: "", pub_date: new Date().toISOString(), platforms }, null, 2));
+            console.log("OK:", Object.keys(platforms).join(", "));
+          '
+          gh release download "$OLD_KEY_TAG" -p latest.json
+          node -e 'if (JSON.parse(require("fs").readFileSync("latest.json", "utf8")).version !== process.env.OLD_KEY_TAG.replace("desktop-v", "")) { console.log("::error::Unexpected old latest.json"); process.exit(1); }'
+          gh release upload "$TAG" updates.json latest.json --clobber
+          gh release edit "$TAG" --draft=false --latest
