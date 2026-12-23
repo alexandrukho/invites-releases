@@ -1,0 +1,81 @@
+# Checks that the repository secrets are usable. Builds and publishes nothing.
+name: Key check
+
+on:
+  push:
+    branches: [claude/project-thread-7y5eay]
+    paths: [.github/workflows/key-check.yml]
+
+permissions: {}
+
+env:
+  SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
+  UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4OUE2ODdEMjM5RjI2NzgKUldSNEpwOGpmV2lhR0V6S2o2eWhkOGR4MTB3NElMb0E3ai9iQ2R4Wlh5bHJYNGZEeXdiWWFTb1oK
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Signing key and password
+        if: always()
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || fail "TAURI_SIGNING_PRIVATE_KEY is not set"
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || fail "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set"
+          npx --yes @tauri-apps/cli@2.13.1 --version || fail "Could not install the signing tool"
+          echo test > probe.txt
+          sign() { npx --yes @tauri-apps/cli@2.13.1 signer sign probe.txt > out.txt 2>&1; }
+          if ! sign; then
+            trimmed=$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" | tr -d '\r\n' | sed 's/^ *//; s/ *$//')
+            if [ "$trimmed" != "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$trimmed" sign; then
+              fail "Password is right but was saved with extra spaces or a line break"
+            fi
+            grep -qi "wrong password" out.txt && fail "WRONG PASSWORD for this key"
+            fail "The key itself cannot be read (not the password)"
+          fi
+          node -e '
+            const fs = require("fs");
+            const id = (b64) => Buffer.from(Buffer.from(b64, "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex");
+            if (id(fs.readFileSync("probe.txt.sig", "utf8")) !== id(process.env.UPDATER_PUBKEY)) { console.log("::error::Password opens the key, but it is NOT the key installed apps trust"); process.exit(1); }
+            console.log("OK: password opens the key, and installed apps trust this key");
+          '
+      - name: Source token
+        if: always()
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          [ -n "$SOURCE_TOKEN" ] || { echo "::error::SOURCE_TOKEN is not set"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SOURCE_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/contents/desktop-app/package.json")
+          [ "$code" = 200 ] || { echo "::error::SOURCE_TOKEN cannot read the source, HTTP $code"; exit 1; }
+          echo "OK: the token reads the source"
+      - name: Supabase values
+        if: always()
+        env:
+          URL: ${{ secrets.VITE_SUPABASE_URL }}
+          KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          node -e '
+            const fail = (m) => { console.log("::error::" + m); process.exit(1); };
+            const { URL: url, KEY: key } = process.env;
+            if (!url) fail("VITE_SUPABASE_URL is not set");
+            if (!key) fail("VITE_SUPABASE_ANON_KEY is not set");
+            if (!/^https:\/\/[a-z0-9]+\.supabase\.co\/?$/.test(url)) fail("VITE_SUPABASE_URL is not a plain project URL (https://….supabase.co)");
+            if (key !== key.trim()) fail("VITE_SUPABASE_ANON_KEY has extra spaces or a line break");
+            let role = "";
+            try { role = JSON.parse(Buffer.from(key.split(".")[1], "base64url")).role; } catch {}
+            if (key.startsWith("sb_secret_") || role === "service_role") fail("VITE_SUPABASE_ANON_KEY is a SECRET key; the publishable (anon) one is needed");
+            if (!key.startsWith("sb_publishable_") && role !== "anon") fail("VITE_SUPABASE_ANON_KEY is not a publishable (anon) key");
+            const base = url.replace(/\/$/, "");
+            const get = (p) => fetch(base + p, { headers: { apikey: key } }).catch(() => fail("The project URL does not answer"));
+            (async () => {
+              const a = await get("/auth/v1/settings");
+              if (a.status !== 200) fail("Supabase rejected the URL and key pair, HTTP " + a.status);
+              const t = await get("/rest/v1/workdays?select=date&limit=1");
+              if (t.status !== 200) fail("The key works, but the app data is not found there, HTTP " + t.status + ": another project?");
+              console.log("OK: publishable key accepted, app project found (HTTP " + t.status + ")");
+            })();
+          '
