@@ -73,9 +73,9 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # Windows only for now. To add macOS to the same release later: os: [macos-15-intel]
+        # A new release: os: [windows-latest] and releaseDraft: true. To add macOS to a published one: os: [macos-15-intel]
         # and releaseDraft: false below, so the action finds the published release by its tag.
-        os: [windows-latest]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -124,7 +124,7 @@ jobs:
           tagName: desktop-v__VERSION__
           releaseName: "Інвайти v__VERSION__"
           releaseBody: "Інсталятор для Windows: файл -setup.exe. Версію 0.9.0 треба один раз встановити вручну поверх попередньої, далі застосунок оновлюватиметься кнопкою «Оновити»."
-          releaseDraft: true # installed apps see it only after the publish job
+          releaseDraft: false # the release is already published, installed apps see new files only after the publish job
           prerelease: false
           includeUpdaterJson: false # the publish job writes it from the uploaded signatures
           args: ${{ runner.os == 'macOS' && '--target universal-apple-darwin' || '' }}
