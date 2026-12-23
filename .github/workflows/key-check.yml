@@ -10,7 +10,7 @@ permissions: {}
 
 env:
   SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
-  UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4OUE2ODdEMjM5RjI2NzgKUldSNEpwOGpmV2lhR0V6S2o2eWhkOGR4MTB3NElMb0E3ai9iQ2R4Wlh5bHJYNGZEeXdiWWFTb1oK
+  UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
 
 jobs:
   check:
@@ -26,6 +26,7 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || fail "TAURI_SIGNING_PRIVATE_KEY is not set"
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || fail "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set"
+          [ -n "$UPDATER_PUBKEY" ] || fail "TAURI_UPDATER_PUBKEY is not set"
           npx --yes @tauri-apps/cli@2.13.1 --version || fail "Could not install the signing tool"
           echo test > probe.txt
           sign() { npx --yes @tauri-apps/cli@2.13.1 signer sign probe.txt > out.txt 2>&1; }
@@ -40,8 +41,8 @@ jobs:
           node -e '
             const fs = require("fs");
             const id = (b64) => Buffer.from(Buffer.from(b64, "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex");
-            if (id(fs.readFileSync("probe.txt.sig", "utf8")) !== id(process.env.UPDATER_PUBKEY)) { console.log("::error::Password opens the key, but it is NOT the key installed apps trust"); process.exit(1); }
-            console.log("OK: password opens the key, and installed apps trust this key");
+            if (id(fs.readFileSync("probe.txt.sig", "utf8")) !== id(process.env.UPDATER_PUBKEY)) { console.log("::error::Password opens the key, but TAURI_UPDATER_PUBKEY belongs to another key"); process.exit(1); }
+            console.log("OK: password opens the key, and the public key matches it (key id " + id(process.env.UPDATER_PUBKEY) + ")");
           '
       - name: Source token
         if: always()
