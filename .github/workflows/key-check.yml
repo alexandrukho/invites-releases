@@ -55,21 +55,21 @@ jobs:
       - name: Supabase values
         if: always()
         env:
-          URL: ${{ secrets.VITE_SUPABASE_URL }}
-          KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          SB_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SB_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           node -e '
             const fail = (m) => { console.log("::error::" + m); process.exit(1); };
-            const { URL: url, KEY: key } = process.env;
+            const url = process.env.SB_URL, key = (process.env.SB_KEY || "").trim();
             if (!url) fail("VITE_SUPABASE_URL is not set");
             if (!key) fail("VITE_SUPABASE_ANON_KEY is not set");
-            if (!/^https:\/\/[a-z0-9]+\.supabase\.co\/?$/.test(url)) fail("VITE_SUPABASE_URL is not a plain project URL (https://….supabase.co)");
-            if (key !== key.trim()) fail("VITE_SUPABASE_ANON_KEY has extra spaces or a line break");
+            let base; // the app also keeps only the origin and trims both values
+            try { base = new URL(url.trim()).origin; } catch { fail("VITE_SUPABASE_URL is not a web address"); }
+            if (!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(base)) fail("VITE_SUPABASE_URL is not a https://….supabase.co address");
             let role = "";
             try { role = JSON.parse(Buffer.from(key.split(".")[1], "base64url")).role; } catch {}
             if (key.startsWith("sb_secret_") || role === "service_role") fail("VITE_SUPABASE_ANON_KEY is a SECRET key; the publishable (anon) one is needed");
             if (!key.startsWith("sb_publishable_") && role !== "anon") fail("VITE_SUPABASE_ANON_KEY is not a publishable (anon) key");
-            const base = url.replace(/\/$/, "");
             const get = (p) => fetch(base + p, { headers: { apikey: key } }).catch(() => fail("The project URL does not answer"));
             (async () => {
               const a = await get("/auth/v1/settings");
