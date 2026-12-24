@@ -1,5 +1,6 @@
 # One-off build of the desktop installers. The source is checked out from another repository
-# at a fixed commit and is never uploaded here: no caches, no workflow artifacts.
+# at a fixed commit and is never uploaded here: no workflow artifacts, and the only cache holds compiled
+# third-party libraries. It is saved before the app itself is compiled, from an empty stand-in project.
 name: App build
 
 on:
@@ -15,8 +16,8 @@ concurrency:
 
 env:
   SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
-  SOURCE_SHA: 288b8a56ee552555accf22e89ed93d7cd4307e79
-  VERSION: 0.9.9
+  SOURCE_SHA: 165035c6dfdef8f4f3d17747d3211e538bf0ec29
+  VERSION: 0.9.10
   # Public half of the new update key (0.9.0 and later).
   UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
   # Apps up to 0.8.0 trust an older key and read latest.json. They keep getting the file of this
@@ -110,6 +111,65 @@ jobs:
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - run: npm ci
+      # Third-party Rust libraries, reused between builds. Our own version number is left out of the key.
+      - name: Cache key
+        id: key
+        run: |
+          node -e '
+            const fs = require("fs");
+            const lock = fs.readFileSync("src-tauri/Cargo.lock", "utf8").replace(/(name = "invites-desktop"\r?\nversion = ")[^"]+/, "$1-");
+            const toml = fs.readFileSync("src-tauri/Cargo.toml", "utf8").replace(/^version = .*$/m, "");
+            const rust = require("child_process").execSync("rustc -vV").toString();
+            console.log("key=libs-" + process.platform + "-" + require("crypto").createHash("sha256").update(lock + toml + rust).digest("hex").slice(0, 24));
+          ' >> "$GITHUB_OUTPUT"
+      - name: Restore libraries
+        id: libs
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop-app/src-tauri/target
+          key: ${{ steps.key.outputs.key }}
+      - name: Compile only the libraries
+        id: compile
+        if: steps.libs.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          TARGET: ${{ runner.os == 'macOS' && 'universal-apple-darwin' || '' }}
+        run: |
+          set -eo pipefail
+          root="$PWD"
+          mkdir -p ../../libs-only/dist ../../libs-only/src-tauri/src
+          cd ../../libs-only
+          echo '<html></html>' > dist/index.html
+          cp -r "$root"/src-tauri/{Cargo.toml,Cargo.lock,build.rs,icons} src-tauri/
+          echo 'fn main() {}' > src-tauri/src/main.rs
+          : > src-tauri/src/lib.rs
+          SRC="$root/src-tauri/tauri.conf.json" node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync(process.env.SRC, "utf8"));
+            delete c.build.beforeBuildCommand;
+            c.bundle.createUpdaterArtifacts = false;
+            fs.writeFileSync("src-tauri/tauri.conf.json", JSON.stringify(c));
+          '
+          export CARGO_TARGET_DIR="$root/src-tauri/target"
+          node "$root/node_modules/@tauri-apps/cli/tauri.js" build --no-bundle ${TARGET:+--target $TARGET}
+          # Drop the stand-in itself; refuse to save if anything of ours is left.
+          cd "$CARGO_TARGET_DIR"
+          rm -rf universal-apple-darwin
+          find . -depth \( -iname '*invites-desktop*' -o -iname '*invites_desktop*' \) -exec rm -rf {} +
+          find . -type d -name incremental -prune -exec rm -rf {} +
+          if grep -rlE 'invites[-_]desktop' .; then echo "::warning::Not only libraries, cache is not saved"; exit 1; fi
+      - name: Save libraries
+        if: steps.compile.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop-app/src-tauri/target
+          key: ${{ steps.key.outputs.key }}
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
