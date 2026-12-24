@@ -4,7 +4,7 @@ name: App build
 
 on:
   push:
-    branches: [claude/project-thread-1mxpdr]
+    branches: [claude/project-thread-mxao7p]
     paths: [.github/workflows/app-build.yml]
 
 permissions: {}
@@ -15,8 +15,8 @@ concurrency:
 
 env:
   SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
-  SOURCE_SHA: 2e9d37ffe328b23d576f665b60a34d48e8244acb
-  VERSION: 0.9.6
+  SOURCE_SHA: 5d512e2691d6efe5c9d7eddb2af8e87388f2aeb6
+  VERSION: 0.9.7
   # Public half of the new update key (0.9.0 and later).
   UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
   # Apps up to 0.8.0 trust an older key and read latest.json. They keep getting the file of this
