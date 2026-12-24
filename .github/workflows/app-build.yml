@@ -15,8 +15,8 @@ concurrency:
 
 env:
   SOURCE_REPO: ${{ github.repository_owner }}/invites-generator
-  SOURCE_SHA: 8165b50a5475e0bf658b59479b3b436828f2df6d
-  VERSION: 0.9.8
+  SOURCE_SHA: 288b8a56ee552555accf22e89ed93d7cd4307e79
+  VERSION: 0.9.9
   # Public half of the new update key (0.9.0 and later).
   UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
   # Apps up to 0.8.0 trust an older key and read latest.json. They keep getting the file of this
